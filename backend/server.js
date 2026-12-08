@@ -1,7 +1,10 @@
 
 require("dotenv").config();
 
+const http = require("http");
 const app = require("./src/app");
+const { initializeSocket } = require("./src/config/socket");
+
 const {
     connectDB,
     initializeTimeSeriesCollection
@@ -14,9 +17,16 @@ const startServer = async () => {
         await connectDB();
         await initializeTimeSeriesCollection();
 
-        app.listen(PORT, () => {
+        // Create HTTP server using the existing Express app
+        const httpServer = http.createServer(app);
+
+        // Attach Socket.IO to the HTTP server
+        initializeSocket(httpServer);
+
+        httpServer.listen(PORT, () => {
             console.log(`NexusFlow server running on port ${PORT}`);
         });
+
     } catch (error) {
         console.error("Server startup failed:", error.message);
         process.exit(1);
