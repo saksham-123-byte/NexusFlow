@@ -44,7 +44,7 @@ const startTestServer = async (storeTelemetryFn) => {
     return { client, socketServer };
 };
 
-// Test 1: Successfully receive telemetry
+// Test 1: Successfully receive and normalize telemetry
 test("Socket.IO receives telemetry and acknowledges successful storage", async () => {
     let receivedPayload;
 
@@ -64,7 +64,22 @@ test("Socket.IO receives telemetry and acknowledges successful storage", async (
             client.emit("telemetry:send", validTelemetry, resolve);
         });
 
-        assert.deepEqual(receivedPayload, validTelemetry);
+        // Verify timestamp normalization
+        assert.ok(receivedPayload.timestamp instanceof Date);
+        assert.equal(
+            receivedPayload.timestamp.toISOString(),
+            validTelemetry.timestamp
+        );
+
+        // Verify remaining normalized fields
+        assert.deepEqual(
+            receivedPayload.metadata,
+            validTelemetry.metadata
+        );
+        assert.equal(receivedPayload.value, validTelemetry.value);
+        assert.equal(receivedPayload.unit, validTelemetry.unit);
+        assert.equal(receivedPayload.status, validTelemetry.status);
+
         assert.equal(response.success, true);
         assert.equal(
             response.message,
@@ -95,6 +110,90 @@ test("Socket.IO acknowledges telemetry storage failure", async () => {
             response.message,
             "Failed to process telemetry data"
         );
+    } finally {
+        client.disconnect();
+        await new Promise((resolve) => socketServer.close(resolve));
+    }
+});
+
+// Test 3: Reject invalid timestamp
+test("Socket.IO rejects telemetry with an invalid timestamp", async () => {
+    let storageCalled = false;
+
+    const { client, socketServer } = await startTestServer(
+        async () => {
+            storageCalled = true;
+        }
+    );
+
+    try {
+        const invalidPayload = {
+            ...validTelemetry,
+            timestamp: "invalid-date"
+        };
+
+        const response = await new Promise((resolve) => {
+            client.emit("telemetry:send", invalidPayload, resolve);
+        });
+
+        assert.equal(response.success, false);
+        assert.equal(storageCalled, false);
+    } finally {
+        client.disconnect();
+        await new Promise((resolve) => socketServer.close(resolve));
+    }
+});
+
+// Test 4: Reject non-numeric telemetry value
+test("Socket.IO rejects telemetry with a non-numeric value", async () => {
+    let storageCalled = false;
+
+    const { client, socketServer } = await startTestServer(
+        async () => {
+            storageCalled = true;
+        }
+    );
+
+    try {
+        const invalidPayload = {
+            ...validTelemetry,
+            value: "28.5"
+        };
+
+        const response = await new Promise((resolve) => {
+            client.emit("telemetry:send", invalidPayload, resolve);
+        });
+
+        assert.equal(response.success, false);
+        assert.equal(storageCalled, false);
+    } finally {
+        client.disconnect();
+        await new Promise((resolve) => socketServer.close(resolve));
+    }
+});
+
+// Test 5: Reject missing metadata
+test("Socket.IO rejects telemetry with missing metadata", async () => {
+    let storageCalled = false;
+
+    const { client, socketServer } = await startTestServer(
+        async () => {
+            storageCalled = true;
+        }
+    );
+
+    try {
+        const invalidPayload = {
+            ...validTelemetry,
+            metadata: undefined
+        };
+
+        const response = await new Promise((resolve) => {
+            client.emit("telemetry:send", invalidPayload, resolve);
+        });
+
+        assert.equal(response.success, false);
+        assert.equal(storageCalled, false);
     } finally {
         client.disconnect();
         await new Promise((resolve) => socketServer.close(resolve));

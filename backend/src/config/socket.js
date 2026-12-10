@@ -1,6 +1,9 @@
 
 const { Server } = require("socket.io");
 const { storeTelemetry } = require("../services/telemetry.service");
+const {
+    createTelemetryDocument
+} = require("../models/telemetry.model");
 
 let io;
 
@@ -18,10 +21,14 @@ const initializeSocket = (
     io.on("connection", (socket) => {
         console.log(`Client connected: ${socket.id}`);
 
-        // Receive telemetry data from connected clients
         socket.on("telemetry:send", async (payload, acknowledge) => {
             try {
-                const result = await storeTelemetryFn(payload);
+                // Validate and normalize incoming telemetry
+                const normalizedPayload =
+                    createTelemetryDocument(payload);
+
+                // Store only validated telemetry
+                const result = await storeTelemetryFn(normalizedPayload);
 
                 console.log(
                     `Telemetry received successfully from client: ${socket.id}`
