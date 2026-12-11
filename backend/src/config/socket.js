@@ -1,15 +1,25 @@
 
 const { Server } = require("socket.io");
+const { lastValueFrom } = require("rxjs");
+
 const { storeTelemetry } = require("../services/telemetry.service");
+
 const {
     createTelemetryDocument
 } = require("../models/telemetry.model");
+
+const {
+    createTelemetryObservable
+} = require("../services/rxjs.service");
 
 let io;
 
 const initializeSocket = (
     httpServer,
-    { storeTelemetryFn = storeTelemetry } = {}
+    {
+        storeTelemetryFn = storeTelemetry,
+        processTelemetryFn = createTelemetryObservable
+    } = {}
 ) => {
     io = new Server(httpServer, {
         cors: {
@@ -23,12 +33,17 @@ const initializeSocket = (
 
         socket.on("telemetry:send", async (payload, acknowledge) => {
             try {
-                // Validate and normalize incoming telemetry
+                // Step 1: Validate and normalize incoming telemetry
                 const normalizedPayload =
                     createTelemetryDocument(payload);
 
-                // Store only validated telemetry
-                const result = await storeTelemetryFn(normalizedPayload);
+                // Step 2: Process telemetry through RxJS
+                const processedPayload = await lastValueFrom(
+                    processTelemetryFn(normalizedPayload)
+                );
+
+                // Step 3: Store processed telemetry in MongoDB
+                const result = await storeTelemetryFn(processedPayload);
 
                 console.log(
                     `Telemetry received successfully from client: ${socket.id}`

@@ -3,6 +3,8 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const http = require("node:http");
 const { io: createClient } = require("socket.io-client");
+const { of, throwError } = require("rxjs");
+
 const { initializeSocket } = require("../src/config/socket");
 
 const validTelemetry = {
@@ -17,11 +19,16 @@ const validTelemetry = {
     status: "active"
 };
 
-const startTestServer = async (storeTelemetryFn) => {
+// Start Socket.IO test server
+const startTestServer = async (
+    storeTelemetryFn,
+    processTelemetryFn
+) => {
     const httpServer = http.createServer();
 
     const socketServer = initializeSocket(httpServer, {
-        storeTelemetryFn
+        storeTelemetryFn,
+        ...(processTelemetryFn && { processTelemetryFn })
     });
 
     await new Promise((resolve, reject) => {
@@ -64,18 +71,18 @@ test("Socket.IO receives telemetry and acknowledges successful storage", async (
             client.emit("telemetry:send", validTelemetry, resolve);
         });
 
-        // Verify timestamp normalization
         assert.ok(receivedPayload.timestamp instanceof Date);
+
         assert.equal(
             receivedPayload.timestamp.toISOString(),
             validTelemetry.timestamp
         );
 
-        // Verify remaining normalized fields
         assert.deepEqual(
             receivedPayload.metadata,
             validTelemetry.metadata
         );
+
         assert.equal(receivedPayload.value, validTelemetry.value);
         assert.equal(receivedPayload.unit, validTelemetry.unit);
         assert.equal(receivedPayload.status, validTelemetry.status);
@@ -194,6 +201,105 @@ test("Socket.IO rejects telemetry with missing metadata", async () => {
 
         assert.equal(response.success, false);
         assert.equal(storageCalled, false);
+    } finally {
+        client.disconnect();
+        await new Promise((resolve) => socketServer.close(resolve));
+    }
+});
+
+// Test 6: Verify RxJS processing happens before storage
+test("Socket.IO processes telemetry through RxJS before storage", async () => {
+    let processingCalled = false;
+    let storageCalled = false;
+    let storedPayload;
+
+    const processTelemetryFn = (payload) => {
+        processingCalled = true;
+        return of(payload);
+    };
+
+    const { client, socketServer } = await startTestServer(
+        async (payload) => {
+            storageCalled = true;
+            storedPayload = payload;
+
+            return { insertedId: "rxjs-test-id" };
+        },
+        processTelemetryFn
+    );
+
+    try {
+        const response = await new Promise((resolve) => {
+            client.emit("telemetry:send", validTelemetry, resolve);
+        });
+
+        assert.equal(processingCalled, true);
+        assert.equal(storageCalled, true);
+        assert.ok(storedPayload.timestamp instanceof Date);
+        assert.equal(storedPayload.value, validTelemetry.value);
+        assert.equal(response.success, true);
+    } finally {
+        client.disconnect();
+        await new Promise((resolve) => socketServer.close(resolve));
+    }
+});
+
+// Test 7: Do not store telemetry if RxJS processing fails
+test("Socket.IO does not store telemetry when RxJS processing fails", async () => {
+    let storageCalled = false;
+
+    const processTelemetryFn = () => {
+        return throwError(
+            () => new Error("RxJS processing failed")
+        );
+    };
+
+    const { client, socketServer } = await startTestServer(
+        async () => {
+            storageCalled = true;
+            return { insertedId: "unexpected-id" };
+        },
+        processTelemetryFn
+    );
+
+    try {
+        const response = await new Promise((resolve) => {
+            client.emit("telemetry:send", validTelemetry, resolve);
+        });
+
+        assert.equal(response.success, false);
+        assert.equal(storageCalled, false);
+    } finally {
+        client.disconnect();
+        await new Promise((resolve) => socketServer.close(resolve));
+    }
+});
+
+// Test 8: Store inactive telemetry without filtering it
+test("Socket.IO stores inactive telemetry through RxJS", async () => {
+    let storedPayload;
+
+    const inactiveTelemetry = {
+        ...validTelemetry,
+        status: "inactive"
+    };
+
+    const { client, socketServer } = await startTestServer(
+        async (payload) => {
+            storedPayload = payload;
+
+            return { insertedId: "inactive-test-id" };
+        }
+    );
+
+    try {
+        const response = await new Promise((resolve) => {
+            client.emit("telemetry:send", inactiveTelemetry, resolve);
+        });
+
+        assert.equal(response.success, true);
+        assert.equal(storedPayload.status, "inactive");
+        assert.equal(storedPayload.value, inactiveTelemetry.value);
     } finally {
         client.disconnect();
         await new Promise((resolve) => socketServer.close(resolve));
