@@ -12,13 +12,18 @@ const {
     createTelemetryObservable
 } = require("../services/rxjs.service");
 
+const {
+    executeWorkflow
+} = require("../services/workflow-engine.service");
+
 let io;
 
 const initializeSocket = (
     httpServer,
     {
         storeTelemetryFn = storeTelemetry,
-        processTelemetryFn = createTelemetryObservable
+        processTelemetryFn = createTelemetryObservable,
+        executeWorkflowFn = executeWorkflow
     } = {}
 ) => {
     io = new Server(httpServer, {
@@ -31,6 +36,7 @@ const initializeSocket = (
     io.on("connection", (socket) => {
         console.log(`Client connected: ${socket.id}`);
 
+        // Handle telemetry data
         socket.on("telemetry:send", async (payload, acknowledge) => {
             try {
                 // Step 1: Validate and normalize incoming telemetry
@@ -66,6 +72,69 @@ const initializeSocket = (
                     acknowledge({
                         success: false,
                         message: "Failed to process telemetry data"
+                    });
+                }
+            }
+        });
+
+        // Handle workflow execution requests
+        socket.on("workflow:execute", async (workflow, acknowledge) => {
+            try {
+                // Step 1: Execute workflow through the workflow engine
+                const result = await lastValueFrom(
+                    executeWorkflowFn(workflow)
+                );
+
+                // Step 2: Prepare workflow execution result
+                const response = {
+                    success: true,
+                    workflowName: workflow?.name || "Unknown workflow",
+                    executionOrder: result.executionOrder,
+                    nodeResults: result.nodeResults,
+                    executionHistory: result.executionHistory,
+                    executionSummary: result.executionSummary,
+                    finalOutput: result.finalOutput
+                };
+
+                // Step 3: Broadcast result to all connected clients
+                io.emit("workflow:result", response);
+
+                // Step 4: Acknowledge the requesting client
+                if (typeof acknowledge === "function") {
+                    acknowledge({
+                        success: true,
+                        message: "Workflow executed successfully",
+                        result: response
+                    });
+                }
+
+                console.log(
+                    `Workflow executed successfully: ${response.workflowName}`
+                );
+            } catch (error) {
+                console.error(
+                    "Workflow execution error:",
+                    error.message
+                );
+
+                const failureResponse = {
+                    success: false,
+                    workflowName: workflow?.name || "Unknown workflow",
+                    message: error.message,
+                    nodeId: error.nodeId || null,
+                    nodeType: error.nodeType || null,
+                    executionHistory: error.executionHistory || [],
+                    executionSummary: error.executionSummary || null
+                };
+
+                // Broadcast workflow failure to connected clients
+                io.emit("workflow:result", failureResponse);
+
+                if (typeof acknowledge === "function") {
+                    acknowledge({
+                        success: false,
+                        message: "Workflow execution failed",
+                        result: failureResponse
                     });
                 }
             }
