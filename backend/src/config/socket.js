@@ -18,6 +18,9 @@ const {
 
 let io;
 
+// Store IDs of currently connected clients
+const connectedClients = new Set();
+
 const initializeSocket = (
     httpServer,
     {
@@ -35,6 +38,13 @@ const initializeSocket = (
 
     io.on("connection", (socket) => {
         console.log(`Client connected: ${socket.id}`);
+
+        // Track the newly connected client
+        connectedClients.add(socket.id);
+
+        console.log(
+            `Active connected clients: ${connectedClients.size}`
+        );
 
         // Handle telemetry data
         socket.on("telemetry:send", async (payload, acknowledge) => {
@@ -141,8 +151,15 @@ const initializeSocket = (
         });
 
         socket.on("disconnect", (reason) => {
+            // Remove the disconnected client
+            connectedClients.delete(socket.id);
+
             console.log(
                 `Client disconnected: ${socket.id}, Reason: ${reason}`
+            );
+
+            console.log(
+                `Active connected clients: ${connectedClients.size}`
             );
         });
 
@@ -167,7 +184,19 @@ const getIO = () => {
     return io;
 };
 
+// Return the number of currently connected clients
+const getConnectedClientCount = () => {
+    return connectedClients.size;
+};
+
+// Return the IDs of currently connected clients
+const getConnectedClientIds = () => {
+    return Array.from(connectedClients);
+};
+
 module.exports = {
     initializeSocket,
-    getIO
+    getIO,
+    getConnectedClientCount,
+    getConnectedClientIds
 };
