@@ -87,9 +87,12 @@ test("Should handle failed webhook response", async () => {
     );
 
     try {
-        const result = await deliverWebhook(url, {
-            event: "workflow.failed"
-        });
+        const result = await deliverWebhook(
+    url,
+    { event: "workflow.failed" },
+    5000,
+    { maxRetries: 0 }
+);
 
         assert.equal(result.success, false);
 
@@ -121,4 +124,91 @@ test("Should reject unsupported URL protocols", async () => {
     assert.equal(result.success, false);
 
     console.log("PASS: Unsupported protocol rejected");
+});
+
+// Test 5: Retry failed delivery and succeed
+test("Should retry failed delivery and eventually succeed", async () => {
+    let requestCount = 0;
+
+    const { server, url } = await startMockServer((req, res) => {
+        requestCount++;
+
+        if (requestCount < 3) {
+            res.writeHead(503);
+            res.end("Service unavailable");
+        } else {
+            res.writeHead(200);
+            res.end("Delivered");
+        }
+    });
+
+    try {
+        const result = await deliverWebhook(
+            url,
+            { event: "telemetry.created" },
+            2000,
+            { maxRetries: 2, retryDelay: 10 }
+        );
+
+        assert.equal(result.success, true);
+        assert.equal(result.attempts, 3);
+        assert.equal(requestCount, 3);
+
+        console.log("PASS: Webhook retry succeeded");
+    } finally {
+        await closeMockServer(server);
+    }
+});
+
+// Test 6: Stop after maximum retry attempts
+test("Should stop after maximum retry attempts", async () => {
+    let requestCount = 0;
+
+    const { server, url } = await startMockServer((req, res) => {
+        requestCount++;
+        res.writeHead(500);
+        res.end("Server error");
+    });
+
+    try {
+        const result = await deliverWebhook(
+            url,
+            { event: "workflow.failed" },
+            2000,
+            { maxRetries: 2, retryDelay: 10 }
+        );
+
+        assert.equal(result.success, false);
+        assert.equal(result.statusCode, 500);
+        assert.equal(result.attempts, 3);
+        assert.equal(requestCount, 3);
+
+        console.log("PASS: Maximum retry attempts enforced");
+    } finally {
+        await closeMockServer(server);
+    }
+});
+
+// Test 7: Handle webhook timeout
+test("Should handle webhook request timeout", async () => {
+    const { server, url } = await startMockServer((req, res) => {
+        // Intentionally keep the request open.
+    });
+
+    try {
+        const result = await deliverWebhook(
+            url,
+            { event: "timeout.test" },
+            100,
+            { maxRetries: 0 }
+        );
+
+        assert.equal(result.success, false);
+        assert.equal(result.attempts, 1);
+
+        console.log("PASS: Webhook timeout handled");
+    } finally {
+        server.closeAllConnections();
+        await closeMockServer(server);
+    }
 });
