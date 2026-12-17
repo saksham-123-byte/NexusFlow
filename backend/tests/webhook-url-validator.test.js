@@ -40,7 +40,7 @@ test("Should reject restricted IPv6 addresses", () => {
 test("Should reject localhost webhook URLs", async () => {
     await assert.rejects(
         validateWebhookUrl("http://localhost:3000/webhook"),
-        /Localhost/
+        /Local network/
     );
 });
 

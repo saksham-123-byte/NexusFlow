@@ -4,13 +4,37 @@ const assert = require("node:assert/strict");
 const http = require("node:http");
 
 const {
-    deliverWebhook
+    deliverWebhook: productionDeliverWebhook,
+    createWebhookDeliveryService
 } = require("../src/services/webhook-delivery.service");
+
+// Test-only resolver for local mock servers.
+const testDeliveryService = createWebhookDeliveryService({
+    resolveWebhookUrlFn: async (webhookUrl) => {
+        const url = new URL(webhookUrl);
+
+        if (!["http:", "https:"].includes(url.protocol)) {
+            throw new Error("Webhook URL must use HTTP or HTTPS");
+        }
+
+        return {
+            url,
+            addresses: [{
+                address: "127.0.0.1",
+                family: 4
+            }]
+        };
+    }
+});
+
+const { deliverWebhook } = testDeliveryService;
 
 // Helper: start a local mock HTTP server
 const startMockServer = (handler) => {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
         const server = http.createServer(handler);
+
+        server.once("error", reject);
 
         server.listen(0, "127.0.0.1", () => {
             const address = server.address();
@@ -69,7 +93,9 @@ test("Should deliver webhook successfully", async () => {
 
         assert.equal(result.success, true);
         assert.equal(result.statusCode, 200);
+        assert.equal(result.attempts, 1);
         assert.deepEqual(receivedPayload, payload);
+        assert.equal(result.response, "Webhook received");
 
         console.log("PASS: Successful webhook delivery");
     } finally {
@@ -79,22 +105,22 @@ test("Should deliver webhook successfully", async () => {
 
 // Test 2: Non-success HTTP response
 test("Should handle failed webhook response", async () => {
-    const { server, url } = await startMockServer(
-        (req, res) => {
-            res.writeHead(500);
-            res.end("Internal Server Error");
-        }
-    );
+    const { server, url } = await startMockServer((req, res) => {
+        res.writeHead(500);
+        res.end("Internal Server Error");
+    });
 
     try {
         const result = await deliverWebhook(
-    url,
-    { event: "workflow.failed" },
-    5000,
-    { maxRetries: 0 }
-);
+            url,
+            { event: "workflow.failed" },
+            5000,
+            { maxRetries: 0 }
+        );
 
         assert.equal(result.success, false);
+        assert.equal(result.statusCode, 500);
+        assert.equal(result.attempts, 1);
 
         console.log("PASS: Webhook failure handled");
     } finally {
@@ -104,24 +130,26 @@ test("Should handle failed webhook response", async () => {
 
 // Test 3: Invalid URL
 test("Should reject an invalid webhook URL", async () => {
-    const result = await deliverWebhook(
+    const result = await productionDeliverWebhook(
         "invalid-url",
         { event: "test" }
     );
 
     assert.equal(result.success, false);
+    assert.equal(result.attempts, 0);
 
     console.log("PASS: Invalid URL rejected");
 });
 
 // Test 4: Unsupported URL protocol
 test("Should reject unsupported URL protocols", async () => {
-    const result = await deliverWebhook(
+    const result = await productionDeliverWebhook(
         "ftp://example.com/webhook",
         { event: "test" }
     );
 
     assert.equal(result.success, false);
+    assert.equal(result.attempts, 0);
 
     console.log("PASS: Unsupported protocol rejected");
 });

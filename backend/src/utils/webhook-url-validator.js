@@ -2,63 +2,74 @@
 const dns = require("node:dns").promises;
 const net = require("node:net");
 
-// Check whether an IPv4 address belongs to a restricted range.
-const isPrivateIPv4 = (address) => {
-    const parts = address.split(".").map(Number);
+const blockedIPv4 = new net.BlockList();
+const blockedIPv6 = new net.BlockList();
+const globalIPv6 = new net.BlockList();
 
-    if (parts.length !== 4 || parts.some(
-        (part) => !Number.isInteger(part) || part < 0 || part > 255
-    )) {
-        return true;
-    }
+// Restricted IPv4 ranges
+[
+    ["0.0.0.0", 8],
+    ["10.0.0.0", 8],
+    ["100.64.0.0", 10],
+    ["127.0.0.0", 8],
+    ["169.254.0.0", 16],
+    ["172.16.0.0", 12],
+    ["192.0.0.0", 24],
+    ["192.0.2.0", 24],
+    ["192.88.99.0", 24],
+    ["192.168.0.0", 16],
+    ["198.18.0.0", 15],
+    ["198.51.100.0", 24],
+    ["203.0.113.0", 24],
+    ["224.0.0.0", 4],
+    ["240.0.0.0", 4]
+].forEach(([address, prefix]) => {
+    blockedIPv4.addSubnet(address, prefix, "ipv4");
+});
 
-    const [a, b] = parts;
+// IPv6 global unicast allocation: 2000::/3
+globalIPv6.addSubnet("2000::", 3, "ipv6");
 
-    return (
-        a === 0 ||
-        a === 10 ||
-        a === 127 ||
-        (a === 100 && b >= 64 && b <= 127) ||
-        (a === 169 && b === 254) ||
-        (a === 172 && b >= 16 && b <= 31) ||
-        (a === 192 && b === 168) ||
-        (a === 198 && (b === 18 || b === 19)) ||
-        a >= 224
-    );
-};
-
-// Check whether an IPv6 address belongs to a restricted range.
-const isPrivateIPv6 = (address) => {
-    const normalized = address.toLowerCase();
-
-    return (
-        normalized === "::" ||
-        normalized === "::1" ||
-        normalized.startsWith("fc") ||
-        normalized.startsWith("fd") ||
-        normalized.startsWith("fe8") ||
-        normalized.startsWith("fe9") ||
-        normalized.startsWith("fea") ||
-        normalized.startsWith("feb") ||
-        normalized.startsWith("ff")
-    );
-};
+// Restricted IPv6 ranges
+[
+    ["::", 128],
+    ["::1", 128],
+    ["::ffff:0:0", 96],
+    ["64:ff9b::", 96],
+    ["64:ff9b:1::", 48],
+    ["100::", 64],
+    ["2001::", 23],
+    ["2001:db8::", 32],
+    ["2002::", 16],
+    ["fc00::", 7],
+    ["fe80::", 10],
+    ["ff00::", 8]
+].forEach(([address, prefix]) => {
+    blockedIPv6.addSubnet(address, prefix, "ipv6");
+});
 
 const isPublicAddress = (address) => {
-    const version = net.isIP(address);
+    const family = net.isIP(address);
 
-    if (version === 4) {
-        return !isPrivateIPv4(address);
+    if (family === 4) {
+        return !blockedIPv4.check(address, "ipv4");
     }
 
-    if (version === 6) {
-        return !isPrivateIPv6(address);
+    if (family === 6) {
+        const globallyRoutable = globalIPv6.check(address, "ipv6");
+
+        if (!globallyRoutable) {
+            return false;
+        }
+
+        return !blockedIPv6.check(address, "ipv6");
     }
 
     return false;
 };
 
-const validateWebhookUrl = async (webhookUrl) => {
+// Resolve URL and retain validated connection addresses.
+const resolveWebhookUrl = async (webhookUrl) => {
     let parsedUrl;
 
     try {
@@ -76,17 +87,35 @@ const validateWebhookUrl = async (webhookUrl) => {
     }
 
     const hostname = parsedUrl.hostname.replace(/^\[|\]$/g, "");
+    const normalizedHostname = hostname.toLowerCase();
 
-    if (hostname.toLowerCase() === "localhost") {
-        throw new Error("Localhost webhook URLs are not allowed");
+    // Reject localhost and local network hostnames.
+    if (
+        normalizedHostname === "localhost" ||
+        normalizedHostname.endsWith(".localhost") ||
+        normalizedHostname.endsWith(".local")
+    ) {
+        throw new Error("Local network webhook URLs are not allowed");
     }
 
-    const ipVersion = net.isIP(hostname);
+    // Allow only standard HTTP and HTTPS ports.
+    if (parsedUrl.port) {
+        const port = Number(parsedUrl.port);
+
+        if (port !== 80 && port !== 443) {
+            throw new Error("Webhook URL uses a disallowed port");
+        }
+    }
 
     let addresses;
 
+    const ipVersion = net.isIP(hostname);
+
     if (ipVersion) {
-        addresses = [{ address: hostname, family: ipVersion }];
+        addresses = [{
+            address: hostname,
+            family: ipVersion
+        }];
     } else {
         try {
             addresses = await dns.lookup(hostname, {
@@ -107,10 +136,19 @@ const validateWebhookUrl = async (webhookUrl) => {
         );
     }
 
-    return parsedUrl;
+    return {
+        url: parsedUrl,
+        addresses
+    };
+};
+
+const validateWebhookUrl = async (webhookUrl) => {
+    const result = await resolveWebhookUrl(webhookUrl);
+    return result.url;
 };
 
 module.exports = {
     validateWebhookUrl,
+    resolveWebhookUrl,
     isPublicAddress
 };
