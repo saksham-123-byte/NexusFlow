@@ -26,7 +26,8 @@ const initializeSocket = (
     {
         storeTelemetryFn = storeTelemetry,
         processTelemetryFn = createTelemetryObservable,
-        executeWorkflowFn = executeWorkflow
+        executeWorkflowFn = executeWorkflow,
+        dispatchWebhookEventFn = null
     } = {}
 ) => {
     io = new Server(httpServer, {
@@ -106,10 +107,32 @@ const initializeSocket = (
                     finalOutput: result.finalOutput
                 };
 
-                // Step 3: Broadcast result to all connected clients
+                // Step 3: Dispatch webhook event after successful execution
+                if (typeof dispatchWebhookEventFn === "function") {
+                    try {
+                        response.webhookDispatch =
+                            await dispatchWebhookEventFn(
+                                "workflow.completed",
+                                response
+                            );
+                    } catch (webhookError) {
+                        // Webhook failure must not invalidate workflow execution
+                        response.webhookDispatch = {
+                            success: false,
+                            message: webhookError.message
+                        };
+
+                        console.error(
+                            "Workflow webhook dispatch error:",
+                            webhookError.message
+                        );
+                    }
+                }
+
+                // Step 4: Broadcast result to all connected clients
                 io.emit("workflow:result", response);
 
-                // Step 4: Acknowledge the requesting client
+                // Step 5: Acknowledge the requesting client
                 if (typeof acknowledge === "function") {
                     acknowledge({
                         success: true,

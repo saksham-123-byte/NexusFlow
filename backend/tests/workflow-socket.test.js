@@ -35,11 +35,15 @@ const createWorkflow = () => ({
     ]
 });
 
-const startTestServer = async (executeWorkflowFn) => {
+const startTestServer = async (
+    executeWorkflowFn,
+    dispatchWebhookEventFn
+) => {
     const httpServer = http.createServer();
 
     const socketServer = initializeSocket(httpServer, {
-        executeWorkflowFn
+        executeWorkflowFn,
+        dispatchWebhookEventFn
     });
 
     await new Promise((resolve) => {
@@ -184,6 +188,185 @@ test("Socket.IO broadcasts workflow execution failures to all clients", async ()
         assert.equal(ack.success, false);
 
         console.log("PASS: Workflow failure broadcast to both clients");
+    } finally {
+        await server.close(clients);
+    }
+});
+
+// Test 3: Successful workflow triggers webhook dispatch
+test("Socket.IO dispatches webhook after successful workflow execution", async () => {
+    const workflowResult = {
+        success: true,
+        executionOrder: ["source", "math"],
+        nodeResults: {
+            source: { data: 10 },
+            math: { data: 50 }
+        },
+        executionHistory: [],
+        executionSummary: {
+            totalNodes: 2,
+            successfulNodes: 2,
+            failedNodes: 0
+        },
+        finalOutput: { data: 50 }
+    };
+
+    let dispatchedEventType = null;
+    let dispatchedPayload = null;
+    let dispatchCallCount = 0;
+
+    const dispatchWebhookEventFn = async (eventType, payload) => {
+        dispatchCallCount++;
+        dispatchedEventType = eventType;
+        dispatchedPayload = payload;
+
+        return {
+            eventType,
+            totalWebhooks: 1,
+            successfulDeliveries: 1,
+            failedDeliveries: 0,
+            results: [
+                {
+                    webhookId: "webhook-1",
+                    success: true,
+                    attempts: 1,
+                    statusCode: 200,
+                    message: "Webhook delivered successfully"
+                }
+            ]
+        };
+    };
+
+    const server = await startTestServer(
+        () => of(workflowResult),
+        dispatchWebhookEventFn
+    );
+
+    const clients = [];
+
+    try {
+        const client = await server.createClient();
+        clients.push(client);
+
+        const broadcastPromise = waitForEvent(
+            client,
+            "workflow:result"
+        );
+
+        const acknowledgement = new Promise((resolve) => {
+            client.emit(
+                "workflow:execute",
+                createWorkflow(),
+                resolve
+            );
+        });
+
+        const [broadcast, ack] = await Promise.all([
+            broadcastPromise,
+            acknowledgement
+        ]);
+
+        assert.equal(dispatchCallCount, 1);
+        assert.equal(dispatchedEventType, "workflow.completed");
+
+        assert.equal(
+            dispatchedPayload.workflowName,
+            "Day 5 Socket Integration Test"
+        );
+
+        assert.equal(dispatchedPayload.finalOutput.data, 50);
+
+        assert.equal(broadcast.success, true);
+        assert.equal(ack.success, true);
+
+        assert.equal(
+            broadcast.webhookDispatch.successfulDeliveries,
+            1
+        );
+
+        assert.equal(
+            broadcast.webhookDispatch.failedDeliveries,
+            0
+        );
+
+        console.log("PASS: Successful workflow webhook dispatch");
+    } finally {
+        await server.close(clients);
+    }
+});
+
+// Test 4: Webhook failure must not affect workflow execution
+test("Socket.IO preserves workflow success when webhook dispatch fails", async () => {
+    const workflowResult = {
+        success: true,
+        executionOrder: ["source", "math"],
+        nodeResults: {
+            source: { data: 10 },
+            math: { data: 50 }
+        },
+        executionHistory: [],
+        executionSummary: {
+            totalNodes: 2,
+            successfulNodes: 2,
+            failedNodes: 0
+        },
+        finalOutput: { data: 50 }
+    };
+
+    const dispatchWebhookEventFn = async () => {
+        throw new Error("Webhook service unavailable");
+    };
+
+    const server = await startTestServer(
+        () => of(workflowResult),
+        dispatchWebhookEventFn
+    );
+
+    const clients = [];
+
+    try {
+        const client = await server.createClient();
+        clients.push(client);
+
+        const broadcastPromise = waitForEvent(
+            client,
+            "workflow:result"
+        );
+
+        const acknowledgement = new Promise((resolve) => {
+            client.emit(
+                "workflow:execute",
+                createWorkflow(),
+                resolve
+            );
+        });
+
+        const [broadcast, ack] = await Promise.all([
+            broadcastPromise,
+            acknowledgement
+        ]);
+
+        // Workflow must remain successful
+        assert.equal(broadcast.success, true);
+        assert.equal(ack.success, true);
+
+        assert.equal(
+            broadcast.finalOutput.data,
+            50
+        );
+
+        // Webhook failure must be reported separately
+        assert.equal(
+            broadcast.webhookDispatch.success,
+            false
+        );
+
+        assert.equal(
+            broadcast.webhookDispatch.message,
+            "Webhook service unavailable"
+        );
+
+        console.log("PASS: Webhook failure does not affect workflow execution");
     } finally {
         await server.close(clients);
     }
