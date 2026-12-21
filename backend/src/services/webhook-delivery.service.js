@@ -160,6 +160,35 @@ const createWebhookDeliveryService = ({
             };
         }
 
+        // Validate resolver output before making a network request.
+        if (
+            !resolved ||
+            !(resolved.url instanceof URL) ||
+            !["http:", "https:"].includes(resolved.url.protocol) ||
+            !Array.isArray(resolved.addresses) ||
+            resolved.addresses.length === 0 ||
+            resolved.addresses.some((entry) => {
+                if (!entry || typeof entry !== "object") {
+                    return true;
+                }
+
+                const { address, family } = entry;
+
+                return (
+                    typeof address !== "string" ||
+                    ![4, 6].includes(family) ||
+                    net.isIP(address) !== family
+                );
+            })
+        ) {
+            return {
+                success: false,
+                statusCode: null,
+                attempts: 0,
+                message: "Webhook URL resolver returned invalid connection details"
+            };
+        }
+
         let requestBody;
 
         try {

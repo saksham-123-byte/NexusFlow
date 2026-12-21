@@ -240,3 +240,85 @@ test("Should handle webhook request timeout", async () => {
         await closeMockServer(server);
     }
 });
+
+// Test 8: Reject null resolver output
+test("Should reject null resolver output", async () => {
+    const service = createWebhookDeliveryService({
+        resolveWebhookUrlFn: async () => null
+    });
+
+    const result = await service.deliverWebhook(
+        "https://example.com/hook",
+        { event: "test" }
+    );
+
+    assert.equal(result.success, false);
+    assert.equal(result.attempts, 0);
+    assert.match(result.message, /invalid connection details/i);
+
+    console.log("PASS: Null resolver output rejected");
+});
+
+// Test 9: Reject empty resolver addresses
+test("Should reject empty resolver addresses", async () => {
+    const service = createWebhookDeliveryService({
+        resolveWebhookUrlFn: async () => ({
+            url: new URL("https://example.com/hook"),
+            addresses: []
+        })
+    });
+
+    const result = await service.deliverWebhook(
+        "https://example.com/hook",
+        { event: "test" }
+    );
+
+    assert.equal(result.success, false);
+    assert.equal(result.attempts, 0);
+
+    console.log("PASS: Empty resolver addresses rejected");
+});
+
+// Test 10: Reject malformed IP address
+test("Should reject malformed resolver IP address", async () => {
+    const service = createWebhookDeliveryService({
+        resolveWebhookUrlFn: async () => ({
+            url: new URL("https://example.com/hook"),
+            addresses: [{
+                address: "invalid-ip",
+                family: 4
+            }]
+        })
+    });
+
+    const result = await service.deliverWebhook(
+        "https://example.com/hook",
+        { event: "test" }
+    );
+
+    assert.equal(result.success, false);
+    assert.equal(result.attempts, 0);
+
+    console.log("PASS: Malformed resolver IP rejected");
+});
+
+// Test 11: Reject null address entry
+test("Should reject null resolver address entries", async () => {
+    const service = createWebhookDeliveryService({
+        resolveWebhookUrlFn: async () => ({
+            url: new URL("https://example.com/hook"),
+            addresses: [null]
+        })
+    });
+
+    const result = await service.deliverWebhook(
+        "https://example.com/hook",
+        { event: "test" }
+    );
+
+    assert.equal(result.success, false);
+    assert.equal(result.attempts, 0);
+
+    console.log("PASS: Null resolver address entry rejected");
+});
+
